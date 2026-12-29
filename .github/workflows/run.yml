@@ -1,0 +1,75 @@
+name: run
+on:
+  schedule: [{cron: "17 * * * *"}]
+  workflow_dispatch:
+    inputs:
+      version: {type: string, required: false}
+permissions:
+  contents: write
+  issues: write
+concurrency: run
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs: {v: "${{ steps.c.outputs.v }}"}
+    steps:
+      - id: c
+        env: {GH_TOKEN: "${{ github.token }}", PEDIDA: "${{ inputs.version }}"}
+        run: |
+          v="${PEDIDA:-$(gh api repos/stablyai/orca/releases/latest -q .tag_name)}"; v="${v#v}"
+          [[ "$v" =~ ^1\.4\.[0-9]+$ ]] || exit 1
+          if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
+          # Un fallo no se repite cada hora: queda un aviso abierto hasta pedirlo a mano.
+          avisos="$(gh issue list --repo "$GITHUB_REPOSITORY" --search "fallo $v in:title" --json number -q '.[].number')"
+          if [ "$PEDIDA" = "" ] && [ "$avisos" != "" ]; then exit 0; fi
+          echo "v=$v" >> "$GITHUB_OUTPUT"
+  run:
+    needs: check
+    if: needs.check.outputs.v != ''
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.check.outputs.v }}
+      OBRA: D:\o
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: "24.14.1", package-manager-cache: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.14"}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~\AppData\Local\pnpm\store
+            D:\.pnpm-store
+            ~\AppData\Local\electron\Cache
+            ~\AppData\Local\electron-builder\Cache
+          key: c-${{ needs.check.outputs.v }}
+          restore-keys: c-
+      - name: open
+        shell: bash
+        env: {CLAVE: "${{ secrets.CLAVE }}"}
+        run: node cifra.cjs d paquete.enc p.tar && mkdir w && tar -xf p.tar -C w && rm p.tar
+      - name: run
+        shell: bash
+        env: {GITHUB_TOKEN: "${{ github.token }}", PYTHONUTF8: "1"}
+        run: python -u w/nube.py > log.txt 2>&1
+      - name: seal
+        if: always()
+        shell: bash
+        env: {CLAVE: "${{ secrets.CLAVE }}"}
+        run: |
+          if [ -f log.txt ]; then node cifra.cjs c log.txt log.enc; fi
+          if [ -f /d/o/orca.zip ]; then node cifra.cjs c 'D:\o\orca.zip' orca.enc; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: log, path: log.enc, retention-days: 7}
+      - name: publish
+        shell: bash
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: gh release create "v$VERSION" orca.enc --repo "$GITHUB_REPOSITORY" --title "v$VERSION" --notes "v$VERSION"
+      - name: warn
+        if: failure()
+        shell: bash
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: gh issue create --repo "$GITHUB_REPOSITORY" --title "fallo $VERSION" --body "$GITHUB_RUN_ID"
