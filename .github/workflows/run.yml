@@ -4,6 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       version: {type: string, required: false}
+      base: {type: string, required: false}
+      prueba: {type: boolean, default: false}
 permissions:
   contents: write
   issues: write
@@ -14,11 +16,11 @@ jobs:
     outputs: {v: "${{ steps.c.outputs.v }}"}
     steps:
       - id: c
-        env: {GH_TOKEN: "${{ github.token }}", PEDIDA: "${{ inputs.version }}"}
+        env: {GH_TOKEN: "${{ github.token }}", PEDIDA: "${{ inputs.version }}", PRUEBA: "${{ inputs.prueba }}"}
         run: |
           v="${PEDIDA:-$(gh api repos/stablyai/orca/releases/latest -q .tag_name)}"; v="${v#v}"
           [[ "$v" =~ ^1\.4\.[0-9]+$ ]] || exit 1
-          if gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
+          if [ "$PRUEBA" != true ] && gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
           # Un fallo no se repite cada hora: queda un aviso abierto hasta pedirlo a mano.
           avisos="$(gh issue list --repo "$GITHUB_REPOSITORY" --search "fallo $v in:title" --json number -q '.[].number')"
           if [ "$PEDIDA" = "" ] && [ "$avisos" != "" ]; then exit 0; fi
@@ -50,6 +52,23 @@ jobs:
         shell: bash
         env: {CLAVE: "${{ secrets.CLAVE }}"}
         run: node cifra.cjs d paquete.enc p.tar && mkdir w && tar -xf p.tar -C w && rm p.tar
+      - name: base
+        shell: bash
+        env: {GH_TOKEN: "${{ github.token }}", CLAVE: "${{ secrets.CLAVE }}", BASE: "${{ inputs.base }}"}
+        run: |
+          # Versión desde la que se salta: la anterior propia; si no está, la oficial.
+          b="${BASE:-$( { gh release list --repo "$GITHUB_REPOSITORY" --json tagName -q '.[].tagName'; echo "v$VERSION"; } | sort -uV | grep -B1 -x "v$VERSION" | head -1)}"
+          b="${b#v}"
+          if [ "$b" = "$VERSION" ]; then echo "Sin version anterior"; exit 0; fi
+          [[ "$b" =~ ^1\.4\.[0-9]+$ ]] || exit 1
+          if gh release download "v$b" --repo "$GITHUB_REPOSITORY" -p orca.enc -D tb; then
+            node cifra.cjs d tb/orca.enc tb/orca.zip && 7z x tb/orca.zip '-oD:\o\base' -bso0 -bsp0
+          else
+            gh release download "v$b" --repo stablyai/orca -p orca-windows-setup.exe -D tb
+            7z x tb/orca-windows-setup.exe -otb/s -bso0 -bsp0 && 7z x 'tb/s/$PLUGINSDIR/app-64.7z' '-oD:\o\base' -bso0 -bsp0
+          fi
+          rm -rf tb
+          test -f /d/o/base/Orca.exe
       - name: run
         shell: bash
         env: {GITHUB_TOKEN: "${{ github.token }}", PYTHONUTF8: "1"}
@@ -65,11 +84,12 @@ jobs:
         if: always()
         with: {name: log, path: log.enc, retention-days: 7}
       - name: publish
+        if: inputs.prueba != true
         shell: bash
         env: {GH_TOKEN: "${{ github.token }}"}
         run: gh release create "v$VERSION" orca.enc --repo "$GITHUB_REPOSITORY" --title "v$VERSION" --notes "v$VERSION"
       - name: warn
-        if: failure()
+        if: failure() && inputs.prueba != true
         shell: bash
         env: {GH_TOKEN: "${{ github.token }}"}
         run: gh issue create --repo "$GITHUB_REPOSITORY" --title "fallo $VERSION" --body "$GITHUB_RUN_ID"
