@@ -57,7 +57,7 @@ jobs:
         env: {GH_TOKEN: "${{ github.token }}", CLAVE: "${{ secrets.CLAVE }}", BASE: "${{ inputs.base }}"}
         run: |
           # Versión desde la que se salta: la anterior propia; si no está, la oficial.
-          b="${BASE:-$( { gh release list --repo "$GITHUB_REPOSITORY" --json tagName -q '.[].tagName'; echo "v$VERSION"; } | sort -uV | grep -B1 -x "v$VERSION" | head -1)}"
+          b="${BASE:-$( { gh release list --repo "$GITHUB_REPOSITORY" --json tagName -q '.[].tagName'; echo "v$VERSION"; } | grep -E '^v1\.4\.[0-9]+$' | sort -uV | grep -B1 -x "v$VERSION" | head -1)}"
           b="${b#v}"
           if [ "$b" = "$VERSION" ]; then echo "Sin version anterior"; exit 0; fi
           [[ "$b" =~ ^1\.4\.[0-9]+$ ]] || exit 1
